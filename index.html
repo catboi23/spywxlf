@@ -235,6 +235,15 @@
 
     .meanwhile.instant { transition: none; }
 
+    /* Brief fade-out while the link text/URL is swapped */
+    .meanwhile.show.swap {
+      opacity: 0;
+      transition: opacity 0.5s ease;
+    }
+
+    /* The longer "trailer" text is a touch smaller so it still fits on narrow screens */
+    .meanwhile.longtext { font-size: clamp(0.5rem, 2.05vw, 0.8rem); }
+
     .meanwhile:hover { text-shadow: 0 0 10px rgba(126, 200, 255, 0.95); }
 
     /* Second timer (countdown): hidden until the rewind finishes, then slides in above the main timer.
@@ -254,21 +263,6 @@
     }
 
     #countdown.instant { transition: none; }
-
-    /* Small marker at the bottom of the screen so you can tell the page has updated */
-    .update-mark {
-      position: fixed;
-      left: 50%;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      font-family: "Consolas", "Courier New", monospace;
-      font-size: 0.8rem;
-      line-height: 1;
-      color: #4b4b4b;
-      user-select: none;
-      pointer-events: none;
-      z-index: 1;
-    }
 
     /* CHANGED AFTER V1: lower + harder to see */
     .back-arrow {
@@ -360,8 +354,6 @@
     <a href="https://www.hyperfollow.com/spywxlf" class="back-arrow">←</a>
   </div>
 
-  <div class="update-mark">⧖</div>
-
   <script>
     /* ===== Typed message (V1 base + post-V1 features) ===== */
     (function initTypedMessage() {
@@ -381,8 +373,14 @@
       let runId = 0; // lets a forced message cleanly replace any message already typing
       let typingActive = false; // true while a message is typing or morphing away
 
-      // Shown 5 seconds after the timer freezes
-      const FINAL_MESSAGE = "⧖December-23rd-2026-23-songs⧖December-23rd-2026-23-songs⧖December-23rd-2026-23-songs";
+      // Final message + top date. Version 23 is used while counting down to the 23rd;
+      // version 30 replaces it once the countdown to the 30th begins.
+      const FINAL_MESSAGES = {
+        23: "⧖December-23rd-2026-23-songs⧖December-23rd-2026-23-songs⧖December-23rd-2026-23-songs",
+        30: "⧖December-30th-2026-23-songs⧖December-30th-2026-23-songs⧖December-30th-2026-23-songs"
+      };
+      const FINAL_DATES = { 23: "12/23/2026", 30: "12/30/2026" };
+      let latestFinalVersion = 23; // lets a newer request supersede an older one that hasn't finished
 
       // No random messages from 30 seconds before midnight EST onward
       const QUIET_START = Date.parse("2026-12-07T00:00:00-05:00") - 30000;
@@ -531,18 +529,27 @@
         setTimeout(typeNext, 450);
       }
 
-      // Hook used by the freeze logic below
-      window.showFinalTypedMessage = function () {
+      // Hook used by the timer logic below. Call with 23 or 30; calling it again replays the message.
+      window.showFinalTypedMessage = function (version) {
+        version = version === 30 ? 30 : 23;
+        latestFinalVersion = version;
+
+        const dateEl = document.getElementById("permanentDate");
+        dateEl.classList.remove("show"); // old date fades out while the message types
+
         if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
         (function go() {
+          if (version !== latestFinalVersion) return; // superseded by a newer request
           if (typingActive) { setTimeout(go, 200); return; }
-          startTyping(FINAL_MESSAGE, false, true, {
+          startTyping(FINAL_MESSAGES[version], false, true, {
             long: true,
             speed: 0.2,
-            // When the final message finishes, 12/23/2026 fades in above it and the link appears below the timers
+            // When the message finishes, the matching date fades in above it and the link appears below the timers
             onDone: () => {
-              document.getElementById("permanentDate").classList.add("show");
               document.getElementById("meanwhile").classList.add("show");
+              if (version !== latestFinalVersion) return;
+              dateEl.textContent = FINAL_DATES[version];
+              dateEl.classList.add("show");
             }
           });
         })();
@@ -580,8 +587,72 @@
     // If the page is opened after midnight, the whole sequence starts from the moment it loads
     const OPENED_AFTER_FREEZE = Date.now() >= FREEZE_TIME.getTime();
 
-    // Second timer counts down to December 23rd, 2026 12:00 AM EST (EST = UTC-5)
-    const COUNTDOWN_TARGET = new Date("2026-12-23T00:00:00-05:00");
+    // Second timer: counts down to December 23rd 12:00 AM EST (EST = UTC-5). One second before that it gets
+    // "stuck" flipping between 1 and 2 seconds left, then counts up to the time remaining until
+    // December 30th 12:00 AM EST, then counts down to the 30th.
+    const T23 = new Date("2026-12-23T00:00:00-05:00");
+    const T30 = new Date("2026-12-30T00:00:00-05:00");
+    const STUCK_START_MS = T23.getTime() - 1000; // the moment the display reaches "1 second left"
+    const STUCK_MS = 9000;                       // how long it stays stuck
+    const COUNTUP_MS = 9000;                     // count-up to the time remaining until the 30th
+    const DOWN30_START_MS = STUCK_START_MS + STUCK_MS + COUNTUP_MS;
+
+    function phaseAt(ms) {
+      if (ms < STUCK_START_MS) return "down23";
+      if (ms < STUCK_START_MS + STUCK_MS) return "stuck";
+      if (ms < DOWN30_START_MS) return "countup";
+      return "down30";
+    }
+
+    // Random on/off flips between 1 and 2 seconds left; always ends back on 1
+    const stuckFlips = (() => {
+      const flips = [];
+      let t = 0;
+      while (true) {
+        t += 160 + Math.random() * 950;
+        if (t > STUCK_MS - 700) break;
+        flips.push(t);
+      }
+      if (flips.length % 2 === 1) flips.push(STUCK_MS - 400);
+      return flips;
+    })();
+
+    function stuckValueMs(elapsed) {
+      let n = 0;
+      for (const f of stuckFlips) { if (elapsed >= f) n++; else break; }
+      return n % 2 === 0 ? 1000 : 2000;
+    }
+
+    let shownTextVersion = null; // 23 or 30: which message/date has been shown
+
+    // Bottom link: the "new song" link until the countdown to the 30th begins, then the trailer link
+    const LINKS = {
+      23: {
+        href: "https://on.soundcloud.com/kq7RkB5NzVYEnhX5Zb",
+        html: "new song, out now in the meantime, before the end. ⧖<br>click here"
+      },
+      30: {
+        href: "https://youtu.be/IrOAmnxj32g",
+        html: "just a little bit longer ⧖ ~ in the meantime, watch the official trailer in 4k.<br>click here"
+      }
+    };
+
+    function setLink(version, animate) {
+      const apply = () => {
+        meanwhileEl.href = LINKS[version].href;
+        meanwhileEl.innerHTML = LINKS[version].html;
+        meanwhileEl.classList.toggle("longtext", version === 30);
+      };
+      if (animate && meanwhileEl.classList.contains("show")) {
+        meanwhileEl.classList.add("swap");   // fade out, swap, fade back in
+        setTimeout(() => {
+          apply();
+          meanwhileEl.classList.remove("swap");
+        }, 600);
+      } else {
+        apply();
+      }
+    }
 
     // Rewind sequence timing (starts 5 seconds after the freeze)
     const REWIND_DELAY_MS = 5000;
@@ -632,7 +703,7 @@
     function formatAt(now) {
       const { years, anchor } = fullYearsElapsed(startTime, now);
       const r = render(now - anchor);
-      return `${years}:${r.days}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
+      return `${years}:${String(r.days).padStart(3,"0")}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
     }
 
     function updateNormal() {
@@ -653,21 +724,66 @@
       const fake = now - anchor + rand(-216000000, 216000000) + rand(-9000, 9000);
       const r = render(fake);
       el.textContent =
-        `${Math.max(0, years + rand(-1,1))}:${r.days}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
+        `${Math.max(0, years + rand(-1,1))}:${String(r.days).padStart(3,"0")}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
     }
 
-    function formatCountdown(now) {
-      if (now >= COUNTDOWN_TARGET) return "0:0:00:00:00";
+    function formatCountdownTo(target, now) {
+      if (now >= target) return "0:0:00:00:00";
       let years = 0;
-      while (addYearsUTC(now, years + 1) <= COUNTDOWN_TARGET) years++;
-      const remaining = COUNTDOWN_TARGET - addYearsUTC(now, years);
+      while (addYearsUTC(now, years + 1) <= target) years++;
+      const remaining = target - addYearsUTC(now, years);
       const r = render(Math.ceil(remaining / 1000) * 1000);
-      return `${years}:${r.days}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
+      return `${years}:${String(r.days).padStart(3,"0")}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
+    }
+
+    // A length of time (under a year) in the same years:days:hh:mm:ss format
+    function formatDuration(ms) {
+      const r = render(Math.ceil(ms / 1000) * 1000);
+      return `0:${String(r.days).padStart(3,"0")}:${String(r.hours).padStart(2,"0")}:${String(r.minutes).padStart(2,"0")}:${String(r.seconds).padStart(2,"0")}`;
+    }
+
+    function currentTextVersion() {
+      return phaseAt(Date.now()) === "down30" ? 30 : 23;
+    }
+
+    function startFinalMessage() {
+      if (!window.showFinalTypedMessage) return;
+      shownTextVersion = currentTextVersion();
+      if (shownTextVersion === 30) setLink(30, false); // opened after the transition: trailer link from the start
+      window.showFinalTypedMessage(shownTextVersion);
     }
 
     function updateCountdown() {
-      const text = formatCountdown(new Date());
+      const nowMs = Date.now();
+      const phase = phaseAt(nowMs);
+      let text;
+
+      if (phase === "down23") {
+        text = formatCountdownTo(T23, new Date());
+      } else if (phase === "stuck") {
+        text = formatDuration(stuckValueMs(nowMs - STUCK_START_MS));
+      } else if (phase === "countup") {
+        const f = (nowMs - (STUCK_START_MS + STUCK_MS)) / COUNTUP_MS;
+        const eased = f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2; // easeInOutCubic
+        const target = T30.getTime() - nowMs; // time remaining until the 30th, right now
+        text = formatDuration(1000 + eased * (target - 1000));
+      } else {
+        text = formatCountdownTo(T30, new Date());
+        // Counting down to the 30th has begun: swap in the 30th text and replay the message
+        if (shownTextVersion === 23) {
+          shownTextVersion = 30;
+          window.showFinalTypedMessage(30);
+          setLink(30, true);
+        }
+      }
+
       if (countdownEl.textContent !== text) countdownEl.textContent = text;
+    }
+
+    let countdownLoopStarted = false;
+    function countdownLoop() {
+      updateCountdown();
+      requestAnimationFrame(countdownLoop);
     }
 
     function finishRewind(instant) {
@@ -682,7 +798,10 @@
       // Main timer settles at 60% (no more flashing); countdown appears
       el.classList.add("dimmed");
       countdownEl.classList.add("show");
-      setInterval(updateCountdown, 250);
+      if (!countdownLoopStarted) {
+        countdownLoopStarted = true;
+        countdownLoop();
+      }
     }
 
     // Reset to zero, count up rapidly back to the frozen time, then reveal the countdown above it
@@ -732,7 +851,7 @@
       if (OPENED_AFTER_FREEZE) {
         el.textContent = formatAt(startTime);
         startRewind(0);
-        if (window.showFinalTypedMessage) window.showFinalTypedMessage();
+        startFinalMessage();
         return;
       }
 
@@ -742,9 +861,7 @@
 
       // Final typed message appears 5 seconds after midnight EST
       const msUntilMessage = Math.max(0, FREEZE_TIME.getTime() + 5000 - Date.now());
-      setTimeout(() => {
-        if (window.showFinalTypedMessage) window.showFinalTypedMessage();
-      }, msUntilMessage);
+      setTimeout(startFinalMessage, msUntilMessage);
 
       // 5 seconds after the freeze: reset to zero, count back up, then reveal the countdown
       const msUntilRewind = FREEZE_TIME.getTime() + REWIND_DELAY_MS - Date.now();
